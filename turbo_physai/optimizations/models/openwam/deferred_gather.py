@@ -5,8 +5,7 @@
 
 DeepSpeed ends every step with one AllGather of the updated bit16 partitions,
 and the training stream waits for all of it before anything else. ONLINE_ENCODE
-hides it behind next-batch VAE/T5 encoding; with offline latent and text caches
-there is nothing left to encode, so the whole collective is exposed.
+hides it behind next-batch VAE/T5 encoding.
 
 With deferred_gather each owner broadcasts its partition in pieces
 instead, ordered by first use in the next forward: parameters outside the MoT

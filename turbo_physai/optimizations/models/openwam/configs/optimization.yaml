@@ -50,9 +50,7 @@ optimization_groups:
   accuracy_only: false
 - id: openwam.data
   enabled: true
-  options:
-    vae_latent_cache: false
-    vae_latent_cache_dir: null
+  options: {}
   trust:
     source_hashes:
       openwam.dataloader.robotwin._resolve_prompt:
@@ -283,7 +281,6 @@ optimization_groups:
     fa2_mask_fused: true
     fa2_padding: true
     padding_plan_cpu: true
-    text_cache_dir: null
   trust:
     source_hashes:
       openwam.model.video_backbone.wan.encode.encode_text:

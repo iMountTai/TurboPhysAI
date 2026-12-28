@@ -148,27 +148,9 @@ def OpenWAMTrainer_train(self, num_epochs: int = None, max_steps: int = None):
                 skip_first,
             )
 
-    if enabled("vae_latent_cache"):
-        from turbo_physai.optimizations.models.openwam.latent_cache import (
-            attach,
-            vae_fingerprint,
-            validate_backbone,
-        )
-
-        # After finetune/resume weights are in place and before DataLoader
-        # workers fork (they start at the first iteration).
-        arch = self.accelerator.unwrap_model(self.architecture)
-        validate_backbone(arch)
-        attach(self.dataset, vae_fingerprint(arch.video_backbone.vae))
-
-    from turbo_physai.optimizations.models.openwam import text_store
-
-    if text_store.requested():
-        # Resume has restored weights by this point. Never serve a cache
-        # fingerprinted against the pre-resume encoder.
-        arch = self.accelerator.unwrap_model(self.architecture)
-        text_store.attach(self.dataset, arch.video_backbone)
-
+    sync_timing = os.getenv("OPENWAM_SYNC_TIMING") == "1"
+    if sync_timing:
+        torch.cuda.synchronize()
     _step_t0 = _time.monotonic()
 
     assert self.accelerator is not None, "OpenWAMTrainer requires an Accelerator"
@@ -315,7 +297,11 @@ def OpenWAMTrainer_train(self, num_epochs: int = None, max_steps: int = None):
                 global_step += 1
 
                 current_lr = optimizer.param_groups[0]["lr"]
+                if sync_timing:
+                    torch.cuda.synchronize()
                 _now = _time.monotonic()
+                if sync_timing and is_main:
+                    logger.info("step=%d elapsed_s=%.6f", global_step, _now - _step_t0)
                 steps_per_sec = 1.0 / max(_now - _step_t0, 1e-9)
                 _step_t0 = _now
                 info = dict(
@@ -487,14 +473,6 @@ def prepare_accelerate(original, options):
             self.accelerator.dataloader_config.non_blocking = True
         result = original(self, *args, **kwargs)
         arch = self.accelerator.unwrap_model(self.architecture)
-        if enabled("vae_latent_cache"):
-            arch.video_backbone.vae.to(device="cpu")
-            torch.cuda.empty_cache()
-        from .. import text_store
-
-        if text_store.requested():
-            text_store.offload(arch.video_backbone)
-            torch.cuda.empty_cache()
         prepare_runtime_constants(arch)
         if enabled("zero_reduce_scatter"):
             from turbo_physai.optimizations.common.deepspeed.zero_reduce import (

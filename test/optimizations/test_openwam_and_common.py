@@ -11,7 +11,6 @@ from pathlib import Path
 import sys
 import types
 
-import numpy as np
 import pytest
 import yaml
 
@@ -31,11 +30,9 @@ from turbo_physai.optimizations.common.pytorch import (  # noqa: E402
 )
 from turbo_physai.optimizations.models.openwam import (  # noqa: E402
     attention,
-    cache_vae_latents,
     compile_disabled,
     configure_zero,
     host_async,
-    latent_cache,
     pointwise,
     sac,
     settings,
@@ -411,34 +408,6 @@ def test_vae_normalize_rsqrt_matches_reference_and_handles_zeros(monkeypatch):
     assert torch.isfinite(out_zero).all()
 
 
-def test_latent_cache_dtype_guards(tmp_path):
-    path = tmp_path / "ep0.npy"
-    with pytest.raises(ValueError, match="empty"):
-        cache_vae_latents._write(str(path), [])
-    with pytest.raises(ValueError, match="bfloat16"):
-        cache_vae_latents._write(str(path), [torch.zeros(2, 3, dtype=torch.float32)])
-
-    # Valid BF16 write + read round-trip
-    row0 = torch.randn(2, 3, dtype=torch.bfloat16)
-    cache_vae_latents._write(str(path), [row0])
-    reader = types.SimpleNamespace(
-        _episode_files=["ep0.hdf5"],
-        window_stride=1,
-    )
-    store = latent_cache.EpisodeLatents(str(tmp_path), reader, store_key="")
-    loaded = store(0, 0)
-    assert loaded.dtype == torch.bfloat16
-    assert torch.equal(loaded, row0)
-
-    # Corrupt float32 .npy fails fast on read
-    bad_path = tmp_path / "bad.npy"
-    np.save(bad_path, np.zeros((1, 2, 3), dtype=np.float32))
-    bad_reader = types.SimpleNamespace(_episode_files=["bad.hdf5"], window_stride=1)
-    bad_store = latent_cache.EpisodeLatents(str(tmp_path), bad_reader, store_key="")
-    with pytest.raises(ValueError, match="int16"):
-        bad_store(0, 0)
-
-
 def test_configure_zero_bucket_size_and_overflow_validation(monkeypatch):
     monkeypatch.setattr(
         settings,
@@ -510,9 +479,4 @@ def test_openwam_configs_pruned_and_dtk2610_compliant():
     assert env["NCCL_PASS_SM"] == "1"
     assert env["TORCH_BLAS_PREFER_HIPBLASLT"] == "0"
 
-    for name in (
-        "optimization.yaml",
-        "optimization.cached.yaml",
-        "optimization.cache-build.yaml",
-    ):
-        verify_generated(OPENWAM_DIR / "configs" / name)
+    verify_generated(OPENWAM_DIR / "configs" / "optimization.yaml")

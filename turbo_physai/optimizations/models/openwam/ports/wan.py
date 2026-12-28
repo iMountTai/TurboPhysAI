@@ -45,54 +45,32 @@ def WanBase_preprocess_input_for_train(self, *, frames=None, text=None, **kw) ->
     device = self.device
     dtype = self.dtype
 
-    video_latents = kw.get("video_latents")
-    if video_latents is None:
-        from .architecture import PENDING_STORED_LATENTS
-
-        stored = PENDING_STORED_LATENTS.get()
-        if stored is not None:
-            video_latents = stored["video_latents"]
-            kw = {**kw, **stored}
-    if video_latents is not None:
-        num_frames, height, width = kw["video_size"]
-    else:
-        uint8_clips = isinstance(frames[0], Tensor)
-        if uint8_clips:
-            # (T, H, W, 3) uint8 clips from openwam.dataloader.collate.openwam_collate
-            clip_t, clip_h, clip_w = (
-                int(frames[0].shape[0]),
-                int(frames[0].shape[1]),
-                int(frames[0].shape[2]),
-            )
-        else:
-            clip_t, clip_h, clip_w = (
-                len(frames[0]),
-                frames[0][0].size[1],
-                frames[0][0].size[0],
-            )
-        height, width, num_frames = check_resize_height_width(
-            clip_h,
-            clip_w,
-            clip_t,
-            height_division_factor=self._height_division_factor,
-            width_division_factor=self._width_division_factor,
-            time_division_factor=self._time_division_factor,
-            time_division_remainder=self._time_division_remainder,
+    uint8_clips = isinstance(frames[0], Tensor)
+    if uint8_clips:
+        # (T, H, W, 3) uint8 clips from openwam.dataloader.collate.openwam_collate
+        clip_t, clip_h, clip_w = (
+            int(frames[0].shape[0]),
+            int(frames[0].shape[1]),
+            int(frames[0].shape[2]),
         )
-
-    batch_size = len(frames)
-    from turbo_physai.optimizations.models.openwam import text_store
-
-    has_text_store = (
-        getattr(self.text_encoder, "_openwam_text_store", None) is not None
-        or text_store.requested()
+    else:
+        clip_t, clip_h, clip_w = (
+            len(frames[0]),
+            frames[0][0].size[1],
+            frames[0][0].size[0],
+        )
+    height, width, num_frames = check_resize_height_width(
+        clip_h,
+        clip_w,
+        clip_t,
+        height_division_factor=self._height_division_factor,
+        width_division_factor=self._width_division_factor,
+        time_division_factor=self._time_division_factor,
+        time_division_remainder=self._time_division_remainder,
     )
+    batch_size = len(frames)
     text_cache = self.__dict__.get("_train_text_cache")
-    if (
-        text_cache is None
-        and os.environ.get("OPENWAM_TEXT_CACHE", "0") == "1"
-        and not has_text_store
-    ):
+    if text_cache is None and os.environ.get("OPENWAM_TEXT_CACHE", "0") == "1":
         text_cache = wan_encode.TrainTextEmbedCache(
             max_entries=int(os.environ.get("OPENWAM_TEXT_CACHE_MAX_ENTRIES", "256"))
         )
@@ -100,7 +78,6 @@ def WanBase_preprocess_input_for_train(self, *, frames=None, text=None, **kw) ->
     if (
         text_cache is not None
         and self._text_encoder_offload
-        and not has_text_store
         and not hasattr(text_cache, "offload")
     ):
         # umT5 weights in pinned host memory between cache misses (see wan_encode.TextEncoderOffload)
@@ -108,7 +85,6 @@ def WanBase_preprocess_input_for_train(self, *, frames=None, text=None, **kw) ->
     elif (
         text_cache is None
         and self._text_encoder_offload
-        and not has_text_store
         and not self.__dict__.get("_offload_warned")
     ):
         self.__dict__["_offload_warned"] = True
@@ -146,12 +122,11 @@ def WanBase_preprocess_input_for_train(self, *, frames=None, text=None, **kw) ->
             ctx = _truncate_padded_context(ctx, text_cache.last_max_len)
         return ctx, sl
 
-    video_first = video_latents is None and (
-        os.environ.get("OPENWAM_VAE_FIRST", "0") == "1"
-        or getattr(self, "_openwam_video_first", False)
+    video_first = os.environ.get("OPENWAM_VAE_FIRST", "0") == "1" or getattr(
+        self, "_openwam_video_first", False
     )
     prepared_text = None
-    if video_first and text_cache is not None and not has_text_store:
+    if video_first and text_cache is not None:
         text_cache.last_max_len = None
         prepared_text = prepare_text_cached(
             text,
@@ -164,30 +139,26 @@ def WanBase_preprocess_input_for_train(self, *, frames=None, text=None, **kw) ->
         context, seq_lens = _encode_text()
 
     stacked_inputs = None
-    if video_latents is not None:
-        input_latents = video_latents.to(dtype=dtype, device=device)
-    else:
-        if uint8_clips and self.video_encoder is None:
-            stacked_inputs = wan_encode.preprocess_video(
-                list(frames), encoder=None, dtype=self.dtype, device=self.device
-            )
-        else:
-            all_input_videos = []
-            for clip_frames in frames:
-                all_input_videos.append(
-                    wan_encode.preprocess_video(
-                        clip_frames,
-                        encoder=self.video_encoder,
-                        dtype=self.dtype,
-                        device=self.device,
-                    )
-                )
-            stacked_inputs = torch.cat(all_input_videos, dim=0)
-        input_latents = wan_encode.encode_video(
-            stacked_inputs, vae=self.vae, encoder=self.video_encoder
+    if uint8_clips and self.video_encoder is None:
+        stacked_inputs = wan_encode.preprocess_video(
+            list(frames), encoder=None, dtype=self.dtype, device=self.device
         )
-        input_latents = input_latents.to(dtype=dtype, device=device)
-
+    else:
+        all_input_videos = []
+        for clip_frames in frames:
+            all_input_videos.append(
+                wan_encode.preprocess_video(
+                    clip_frames,
+                    encoder=self.video_encoder,
+                    dtype=self.dtype,
+                    device=self.device,
+                )
+            )
+        stacked_inputs = torch.cat(all_input_videos, dim=0)
+    input_latents = wan_encode.encode_video(
+        stacked_inputs, vae=self.vae, encoder=self.video_encoder
+    )
+    input_latents = input_latents.to(dtype=dtype, device=device)
     if video_first:
         context, seq_lens = _encode_text(prepared_text)
 

@@ -26,19 +26,6 @@ if TYPE_CHECKING:
 def encode_text(
     prompts: list, *, tokenizer, text_encoder, device, cache=None
 ) -> Tuple[Tensor, Tensor]:
-    store = getattr(text_encoder, "_openwam_text_store", None)
-    if store is not None:
-        ctx, sl = store(prompts, device)
-        if cache is not None:
-            cache.last_max_len = int(sl.max()) if len(sl) else 0
-        return ctx, sl
-    from turbo_physai.optimizations.models.openwam.text_store import requested
-
-    if requested():
-        raise RuntimeError(
-            "Offline T5 cache requested but not attached; initialize it before encoding training text"
-        )
-
     if cache is not None:
         ctx, sl = prepare_text_cached(
             prompts,

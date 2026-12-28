@@ -19,9 +19,7 @@ compatibility:
   - 0c9ed80d80af1d0c5f4148afe65cc7f462ec3995
 optimization_groups:
 - id: openwam.data
-  options:
-    vae_latent_cache: false
-    vae_latent_cache_dir: null
+  options: {}
 - id: openwam.compute
   options:
     lightop_norm: true
@@ -45,7 +43,6 @@ optimization_groups:
     mot_split_attention: true
 - id: openwam.text
   options:
-    text_cache_dir: null
     padding_plan_cpu: true
     fa2_padding: true
     fa2_mask_fused: true

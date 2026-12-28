@@ -27,12 +27,10 @@ python -m pip install --no-build-isolation -e . --no-deps
 
 ## 4. 训练
 
-在 `/workspace/OpenWAM` 下执行，在线训练和离线缓存训练任选一种。
-
-### 4.1 在线训练
+在 `/workspace/OpenWAM` 下执行在线训练。
 
 ```bash
-HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+OPENWAM_SYNC_TIMING=1 HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 turbo-physai run --model openwam --log-report \
   torchrun --nproc_per_node=8 scripts/train.py \
     training.speed_preset=null \
@@ -47,49 +45,12 @@ turbo-physai run --model openwam --log-report \
     project.wandb.project=null project.seed=42
 ```
 
-### 4.2 离线缓存训练
-
-先生成 VAE 和 T5 缓存，默认目录 `assets/openwam_latents_clean_50`，全量约 120 GiB。
-
-```bash
-OPT_DIR=$(python3 -c "import turbo_physai.optimizations.models.openwam.configs as c; print(c.__path__[0])")
-
-HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
-turbo-physai run --model openwam \
-  --optimization-config "$OPT_DIR/optimization.cache-build.yaml" \
-  torchrun --nproc_per_node=8 --module \
-    turbo_physai.optimizations.models.openwam.cache_vae_latents \
-    training.speed_preset=null \
-    dataloader=robotwin \
-    dataloader.dataset_dir=assets/benchmark_data/robotwin2.0/dataset \
-    dataloader.variant=clean_50 \
-    training.finetune_ckpt_path=assets/openwam_ckpt/openwam_alpha/OpenWAM-Alpha-Pretrain-Foundation-Model \
-    training.batch_size=16
-```
-
-确认缓存目录下存在 `meta.json` 且 `text/index.json` 中的 `complete` 为 `true` 后启动训练。
-
-```bash
-OPT_DIR=$(python3 -c "import turbo_physai.optimizations.models.openwam.configs as c; print(c.__path__[0])")
-
-HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
-turbo-physai run --model openwam --log-report \
-  --optimization-config "$OPT_DIR/optimization.cached.yaml" \
-  torchrun --nproc_per_node=8 scripts/train.py \
-    training.speed_preset=null \
-    training.gradient_checkpointing_layers=2 \
-    dataloader=robotwin \
-    dataloader.dataset_dir=assets/benchmark_data/robotwin2.0/dataset \
-    dataloader.variant=clean_50 \
-    training.finetune_ckpt_path=assets/openwam_ckpt/openwam_alpha/OpenWAM-Alpha-Pretrain-Foundation-Model \
-    training.num_epochs=null training.max_steps=300 training.batch_size=16 \
-    training.gradient_accumulation_steps=1 training.save_steps=0 \
-    training.output_path=outputs/hcu_openwam_cached \
-    project.wandb.project=null project.seed=42
-```
-
 ## 5. 验证
 
-- 训练完成 300 步，退出码为 0，`--log-report` 显示 11 个优化组均为 `applied`。
-- 性能：关闭 profiler，取进度条首次到达第 30 和 299 步的累计秒数，平均步时为 `(t299 - t30) / 269`。
-- 精度：取每步首次显示的 `loss`、`video`、`action`，检查 NaN/Inf，并与同模式基线逐步对齐，计算平均绝对误差和相关系数。
+确认训练完成 300 步、退出码为 0，且 `--log-report` 显示 11 个优化组均为 `applied`。核对训练损失时，按步对齐同一配置下的 `loss`、`video` 和 `action`，检查非有限值、平均绝对误差和最大绝对误差。
+
+在 8 张 HCU BW 上，使用 PyTorch `2.13.0+dtk2610.2612171705.g967fe3`、DTK 26.10 和 Python 3.12，以上述配置运行 RoboTwin 2.0 `clean_50` 全部 50 个任务，全局批量为 128。启用编译，关闭 profiler，设置 `OPENWAM_SYNC_TIMING=1` 在每步结束时同步设备。排除前 30 步编译与预热和最后一步收尾，统计主进程第 31–299 步的 `elapsed_s`。
+
+| 步数 | 中位步时 | 平均步时 | 吞吐量（全局批量 / 平均步时） |
+| ---: | ---: | ---: | ---: |
+| 269 | 1.958 s | 1.971 s | 64.93 样本/s |

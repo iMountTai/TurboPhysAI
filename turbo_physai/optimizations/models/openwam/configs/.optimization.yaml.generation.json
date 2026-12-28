@@ -4,14 +4,14 @@
   "model_commit": "0c9ed80d80af1d0c5f4148afe65cc7f462ec3995",
   "config": {
     "path": "optimization.yaml",
-    "sha256": "1f96d02d81273a7e14b81aa7f500d097c24392eba1277b7378d421116c9ba9d0"
+    "sha256": "d8f9d3f09452fea26ea38407818a059c89a757da49df8ef81025a4fc70885f3b"
   },
   "inputs": [
     {
       "role": "recipe",
       "base": "package",
       "path": "optimizations/models/openwam/configs/recipe.yaml",
-      "sha256": "e3313b694a0641e036af96ca980fec3025df66240ea36d2e5f3fe8e786758251"
+      "sha256": "9f4329e2c7733fda4491361c52d655bc6052481c8e1f57fec3f4c570ed1a4774"
     },
     {
       "role": "inherited_config",

@@ -12,16 +12,12 @@ from __future__ import annotations
 
 import functools
 import inspect
-import os
 import sys
 from collections.abc import Mapping
 from importlib import import_module
 
 GROUP_DEFAULTS = {
-    "openwam.data": {
-        "vae_latent_cache": False,
-        "vae_latent_cache_dir": None,
-    },
+    "openwam.data": {},
     "openwam.compute": {
         "lightop_norm": False,
         "global_compile": False,
@@ -42,7 +38,6 @@ GROUP_DEFAULTS = {
         "sac_extra_ops": "",
     },
     "openwam.text": {
-        "text_cache_dir": None,
         "padding_plan_cpu": True,
         "fa2_padding": True,
         "fa2_mask_fused": False,
@@ -132,13 +127,6 @@ def initialize(*, force=False):
             ):
                 raise ValueError(f"{group}.{key} must be a non-empty path or null")
         result.update(candidate)
-    # Allow explicit cache-directory overrides via `turbo-physai run --set`.
-    env_vae_dir = os.environ.get("OPENWAM_VAE_LATENT_CACHE_DIR", "").strip()
-    if env_vae_dir:
-        result["vae_latent_cache_dir"] = env_vae_dir
-    env_text_dir = os.environ.get("OPENWAM_TEXT_CACHE_DIR", "").strip()
-    if env_text_dir:
-        result["text_cache_dir"] = env_text_dir
     if (result["zero_scaled_pack"] or result["zero_norm_overlap"]) and not result[
         "zero_reduce_scatter"
     ]:
@@ -161,8 +149,6 @@ def initialize(*, force=False):
         )
     if not isinstance(result["sac_extra_ops"], str):
         raise TypeError("openwam.mot.sac_extra_ops must be a comma-separated string")
-    if result["vae_latent_cache"] and not result["vae_latent_cache_dir"]:
-        raise ValueError("openwam.data.vae_latent_cache requires vae_latent_cache_dir")
     if result["fa2_mask_fused"] and not result["fa2_padding"]:
         raise ValueError("openwam.text.fa2_mask_fused requires fa2_padding")
     _values = result

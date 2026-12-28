@@ -107,12 +107,8 @@ def RoboTwinDataset__build_sample(self, ep_idx: int, start: int) -> dict:
             f"(actual_raw_len={actual_raw_len}, ep_len={ep_len})."
         )
 
-    # A stored VAE latent replaces JPEG decoding (vae_latent_cache).
-    latent_store = getattr(self, "_latent_store", None)
     with h5py.File(path, "r") as f:
-        if latent_store is not None:
-            raw_frames = None
-        elif self.multiview:
+        if self.multiview:
             raw_frames = self._read_multiview_frames(
                 f, self.cameras, start, actual_raw_end
             )
@@ -125,8 +121,7 @@ def RoboTwinDataset__build_sample(self, ep_idx: int, start: int) -> dict:
     # Pad to full window if the episode ended early
     if actual_raw_len < self._raw_window_len:
         pad_len = self._raw_window_len - actual_raw_len
-        if raw_frames is not None:
-            raw_frames = raw_frames + [raw_frames[-1]] * pad_len
+        raw_frames = raw_frames + [raw_frames[-1]] * pad_len
         raw_actions = np.concatenate(
             [raw_actions, np.repeat(raw_actions[-1:], pad_len, axis=0)],
             axis=0,
@@ -147,15 +142,12 @@ def RoboTwinDataset__build_sample(self, ep_idx: int, start: int) -> dict:
         )
 
     # Video: subsampled. State/action: raw rate.
-    if raw_frames is None:
-        sampled_video = None
-    else:
-        sampled_video = [raw_frames[i] for i in self._video_sample_indices]
-        if not self.multiview:
-            sampled_video = [
-                crop_and_resize(frame, self.height, self.width)
-                for frame in sampled_video
-            ]
+    sampled_video = [raw_frames[i] for i in self._video_sample_indices]
+    if not self.multiview:
+        sampled_video = [
+            crop_and_resize(frame, self.height, self.width)
+            for frame in sampled_video
+        ]
 
     proprio_np = raw_actions[0:1].astype(np.float32)
     action_np = raw_actions[1 : self.num_frames].astype(np.float32)
@@ -197,23 +189,10 @@ def RoboTwinDataset__build_sample(self, ep_idx: int, start: int) -> dict:
     action_tensor = torch.from_numpy(action_np)
     proprio_tensor = torch.from_numpy(proprio_np)
 
-    extra = {}
-    if latent_store is not None:
-        from turbo_physai.optimizations.models.openwam.latent_cache import (
-            FIRST_FRAME_FROM_LATENTS,
-        )
-
-        extra = {
-            "video_latents": latent_store(ep_idx, start),
-            "video_size": (self.num_video_frames, self.height, self.width),
-        }
     return {
-        **extra,
         "video": sampled_video,
         "vace_video": None,
-        "first_frame_image": [FIRST_FRAME_FROM_LATENTS]
-        if sampled_video is None
-        else [sampled_video[0]],
+        "first_frame_image": [sampled_video[0]],
         "action": action_tensor,
         "action_mask": action_mask,
         "video_mask": video_mask,

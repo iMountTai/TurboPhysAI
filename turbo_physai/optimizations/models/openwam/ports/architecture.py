@@ -1,11 +1,10 @@
 # Copyright 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Thin wrappers for BaseWAMArchitecture checkpoint, proprio mask, and latent cache."""
+"""BaseWAMArchitecture checkpoint and proprio mask wrappers."""
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 import functools
 import os
 
@@ -13,12 +12,6 @@ import numpy as np
 import torch
 
 from ..settings import enabled, initialize
-
-# Passes cached video latents from prepare_inputs into WanBase.preprocess_input_for_train
-# without duplicating BaseWAMArchitecture.prepare_inputs.
-PENDING_STORED_LATENTS: ContextVar[dict | None] = ContextVar(
-    "openwam_pending_stored_latents", default=None
-)
 
 
 def BaseWAMArchitecture__append_proprio_context_token_wrapper(original, options):
@@ -67,9 +60,7 @@ def BaseWAMArchitecture_save_checkpoint_wrapper(original, options):
         state_dict = _exclude_vlm_from_state_dict(state_dict)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         # Ensure channels_last_3d weights serialize cleanly with safetensors.
-        state_dict = {
-            name: tensor.contiguous() for name, tensor in state_dict.items()
-        }
+        state_dict = {name: tensor.contiguous() for name, tensor in state_dict.items()}
         save_file(state_dict, path)
 
     wrapped.__openwam_group__ = "openwam.architecture"
@@ -106,22 +97,7 @@ def BaseWAMArchitecture_prepare_inputs_wrapper(original, options):
     def wrapped(self, batch):
         initialize()
         samples = [batch] if isinstance(batch, dict) else batch
-        from ..latent_cache import stacked
-
-        stored = None
-        video_latents = stacked(samples)
-        if video_latents is not None:
-            from ..host_async import upload
-
-            stored = {
-                "video_latents": upload(video_latents, self.device),
-                "video_size": samples[0]["video_size"],
-            }
-        token = PENDING_STORED_LATENTS.set(stored)
-        try:
-            inputs = original(self, batch)
-        finally:
-            PENDING_STORED_LATENTS.reset(token)
+        inputs = original(self, batch)
 
         if enabled("padding_plan_cpu") and "proprio_mask" in inputs:
             cpu_mask = _collect_cpu_proprio_mask(samples)
