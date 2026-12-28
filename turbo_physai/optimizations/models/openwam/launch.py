@@ -21,7 +21,7 @@ def configure_backends():
 
         validate()
 
-    # Enforce non-cuDNN SDPA on DCU / ROCm
+    # Disable the cuDNN SDPA backend on HCU.
     os.environ["OPENWAM_SDPA_CUDNN"] = "0"
     os.environ.setdefault("PYTORCH_MIOPEN_SUGGEST_NHWC", "1")
     os.environ.setdefault("PYTORCH_MIOPEN_SUGGEST_NDHWC", "1")
