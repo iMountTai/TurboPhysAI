@@ -249,8 +249,7 @@ optimization_groups:
   enabled: true
   options:
     allgather_bucket_size: 5000000000
-    bucket_size: 400000000
-    ring_size: 3
+    bucket_size: 100000000
   trust:
     source_hashes: {}
     ast_hashes: {}

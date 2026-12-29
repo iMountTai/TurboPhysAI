@@ -49,8 +49,7 @@ optimization_groups:
   - id: kairos32.zero1.fast_ops
     enabled: true
     options:
-      bucket_size: 400000000
-      ring_size: 3
+      bucket_size: 100000000
       allgather_bucket_size: 5000000000
 
   - id: kairos32.dit.selective_grad_ckpt

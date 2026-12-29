@@ -3,14 +3,13 @@
 
 """Frozen Qwen image packing and double-buffered parameter sharding."""
 
-import os
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
 
 def patch_visual_patch_embed_linear(text_encoder) -> None:
-    """Replace stride==kernel Conv3d in Qwen3.5 visual.patch_embed with an exact F.linear GEMM."""
+    """Replace stride==kernel Conv3d in Qwen3.5 visual.patch_embed with an F.linear GEMM."""
     vis = getattr(getattr(text_encoder, "model", None), "visual", None)
     pe = getattr(vis, "patch_embed", None)
     proj = getattr(pe, "proj", None)
@@ -67,8 +66,7 @@ def setup_vlm_double_buf_shard(wrapper, device, dtype, num_groups: int = 16) -> 
 
     # Shard frozen visual encoder weights into a single flat shard reconstructed on demand
     vis_state = None
-    keep_visual = os.environ.get("KAIROS_VLM_KEEP_VISUAL", "0") == "1"
-    if hasattr(m, "visual") and not keep_visual:
+    if hasattr(m, "visual"):
         vis_params = list(m.visual.parameters())
         vis_total = sum(p.numel() for p in vis_params)
         if vis_total > 0:
@@ -134,21 +132,13 @@ def setup_vlm_double_buf_shard(wrapper, device, dtype, num_groups: int = 16) -> 
 
         emb.forward = _cpu_embed_forward
 
-    keep_layers = max(
-        0, min(int(os.environ.get("KAIROS_VLM_KEEP_LAYERS", "0")), n_layers - 1)
-    )
-    for lyr in layers[:keep_layers]:
-        lyr.to(device=device, dtype=dtype)
-    shard_layers = layers[keep_layers:]
-    num_groups = max(1, min(num_groups, len(shard_layers)))
-    # Partition remaining LM layers into num_groups flat shards
     groups = []
-    base = len(shard_layers) // num_groups
-    rem = len(shard_layers) % num_groups
+    base = len(layers) // num_groups
+    rem = len(layers) % num_groups
     idx = 0
     for g in range(num_groups):
         sz = base + (1 if g < rem else 0)
-        groups.append(shard_layers[idx : idx + sz])
+        groups.append(layers[idx : idx + sz])
         idx += sz
 
     shards = []
@@ -306,7 +296,7 @@ def setup_vlm_double_buf_shard(wrapper, device, dtype, num_groups: int = 16) -> 
 def fast_qwen_tensor_encode(
     wrapper, prompt_list, images_u8: torch.Tensor, device, dtype
 ):
-    """Exact GPU image patchify + batched tokenization for Qwen2VL/Qwen3.5 (matches AutoProcessor)."""
+    """GPU image patchify + batched tokenization for Qwen2VL/Qwen3.5 (matches AutoProcessor)."""
     ip = getattr(wrapper.processor, "image_processor", None)
     if ip is None or images_u8.ndim != 4:
         return None

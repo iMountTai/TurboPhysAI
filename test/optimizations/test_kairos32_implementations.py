@@ -429,8 +429,8 @@ def test_partition_reduce_averages_owned_and_shared_gradients(monkeypatch):
     monkeypatch.setattr(dist, "get_rank", lambda group: 0)
     monkeypatch.setattr(dist, "get_world_size", lambda group: 2)
     monkeypatch.setattr(dist, "get_global_rank", lambda group, rank: rank)
-    monkeypatch.setattr(dist, "reduce", lambda x, dst, group: x.add_(4))
-    monkeypatch.setattr(dist, "all_reduce", lambda x, group: x.add_(6))
+    monkeypatch.setattr(dist, "reduce", lambda x, dst, group: x.add_(2))
+    monkeypatch.setattr(dist, "all_reduce", lambda x, group: x.add_(3))
     grads = [torch.full((2,), i, dtype=torch.float32) for i in (2, 3, 4)]
     bucket = NS(params=[(0, i, i) for i in range(3)], grads=grads, clear=Mock())
     opt = NS(
@@ -448,3 +448,37 @@ def test_partition_reduce_averages_owned_and_shared_gradients(monkeypatch):
     bucket.clear.assert_called_once()
     for actual, expected in zip(grads, [3, 3, 5]):
         torch.testing.assert_close(actual, torch.full_like(actual, expected))
+
+
+def test_zero2_epilogue_accumulates_two_microbatches(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    opt = NS(
+        partition_gradients=True,
+        overlap_comm=True,
+        contiguous_gradients=False,
+        cpu_offload=False,
+        reduction_stream=object(),
+        sequence_parallel_size=1,
+        has_moe_layers=False,
+        params_already_reduced=[True],
+        params_in_partition=[[object()]],
+        first_offset=[0],
+        partition_size=[5],
+        gradient_accumulation_dtype=torch.float32,
+        all_grad_tensors={},
+        averaged_gradients={},
+        reduce_ipg_grads=Mock(),
+        _clear_previous_reduced_grads=Mock(),
+        _release_ipg_buffers=Mock(),
+        _clear_param_grad_only=Mock(),
+        is_gradient_accumulation_boundary=Mock(side_effect=[False, True]),
+        get_all_grad_tensors=Mock(side_effect=[[torch.arange(5.0)], [torch.ones(5)]]),
+    )
+    opt.get_flat_partition = lambda *args, **kw: opt.all_grad_tensors[0]
+    finish = zero1_fast_ops.partition_epilogue_wrapper(Mock(), {})
+    finish(opt)
+    assert not opt.averaged_gradients
+    finish(opt)
+    torch.testing.assert_close(opt.averaged_gradients[0][0], torch.arange(1.0, 6.0))
+    assert opt.all_grad_tensors[0] is None
+    assert opt._release_ipg_buffers.call_count == 2

@@ -20,7 +20,6 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 from datetime import datetime
-from itertools import islice
 import json
 
 import numpy as np
@@ -113,47 +112,27 @@ def collate_libero(samples):
 
 
 @torch.no_grad()
-def encode_pair(pipe, batches):
-    """Encode LIBERO frames once and split features before sampling diffusion noise."""
-    frames = torch.cat([data.pop("video_u8") for data in batches]).to(
-        pipe.device, non_blocking=True
-    )
+def encode_libero(pipe, data):
+    """Encode a LIBERO microbatch online, reusing the causal first-frame latent."""
+    frames = data.pop("video_u8").to(pipe.device, non_blocking=True)
     _, length, height, width, _ = frames.shape
-    prompts = [prompt for data in batches for prompt in data["prompt"]]
     video = frames.to(pipe.torch_dtype).mul_(2.0 / 255).sub_(1).permute(0, 4, 1, 2, 3)
     latents = pipe.vae.encode(video, device=pipe.device, batch_encode=True).to(
         pipe.torch_dtype
     )
     context, mask = pipe.prompter.encode_prompt(
-        prompts, images=frames[:, 0], positive=True, device=pipe.device
+        data["prompt"], images=frames[:, 0], positive=True, device=pipe.device
     )
-    start = 0
-    for data in batches:
-        end = start + len(data["prompt"])
-        z = latents[start:end]
-        data.update(
-            use_offloaded_feature=True,
-            width=width,
-            height=height,
-            num_frames=length,
-            feature_input_latents=z,
-            feature_first_frame_latents=z[:, :, :1],
-            feature_context=context[start:end],
-            feature_context_mask=None if mask is None else mask[start:end],
-        )
-        start = end
-
-
-def encoded_batches(loader, pipe):
-    iterator = iter(loader)
-    pipe.use_offloaded_feature = True
-    try:
-        while batches := list(islice(iterator, 2)):
-            with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
-                encode_pair(pipe, batches)
-            yield from batches
-    finally:
-        pipe.use_offloaded_feature = False
+    data.update(
+        use_offloaded_feature=True,
+        width=width,
+        height=height,
+        num_frames=length,
+        feature_input_latents=latents,
+        feature_first_frame_latents=latents[:, :, :1],
+        feature_context=context,
+        feature_context_mask=mask,
+    )
 
 
 def build_loader(cfg, acc, rank, world_size):
@@ -181,7 +160,7 @@ def build_loader(cfg, acc, rank, world_size):
         dataset,
         sampler=sampler,
         collate_fn=collate_libero
-        if os.getenv("KAIROS_BATCHED_ENCODER_GA2") == "1"
+        if os.getenv("KAIROS_LIBERO_FAST_ENCODE") == "1"
         else collate_samples,
         **dl_cfg,
     )
@@ -200,15 +179,26 @@ class OffloadedEMA(GpuShardedEMA):
 
     @torch.no_grad()
     def update(self):
-        # Bound temporary device memory while preserving FP32 multiply and add.
-        chunk = 16_000_000
-        for target, (param, a, b) in zip(self.targets, self.sources):
-            for start in range(0, b - a, chunk):
-                view = target[start : start + chunk]
-                value = param.detach().view(-1)[a + start : a + start + view.numel()]
-                buf = view.to(param.device, non_blocking=True)
-                buf.mul_(self.decay).add_(value.float(), alpha=1 - self.decay)
-                view.copy_(buf, non_blocking=True)
+        # Batch adjacent FP32 slices without touching gaps in resumed shards.
+        limit = max(16_000_000, max((b - a for _, a, b in self.sources), default=0))
+        values = torch.empty(limit, device=self.device, dtype=torch.float32)
+        shadow = torch.empty_like(values)
+        i = 0
+        while i < len(self.targets):
+            start = self.targets[i].storage_offset()
+            size = 0
+            while i < len(self.targets):
+                param, a, b = self.sources[i]
+                end = size + b - a
+                if end > limit or self.targets[i].storage_offset() != start + size:
+                    break
+                values[size:end].copy_(param.detach().view(-1)[a:b])
+                size = end
+                i += 1
+            view = self.shadow[start : start + size]
+            shadow[:size].copy_(view, non_blocking=True)
+            shadow[:size].mul_(self.decay).add_(values[:size], alpha=1 - self.decay)
+            view.copy_(shadow[:size], non_blocking=True)
         self.updates += 1
 
     def save(self, target, metadata=None):
@@ -353,18 +343,13 @@ def main():
     micro_losses = []
     step_finite = None
     step_data_time = 0.0
-    batched = os.getenv("KAIROS_BATCHED_ENCODER_GA2") == "1"
-    if batched:
+    fast_encode = os.getenv("KAIROS_LIBERO_FAST_ENCODE") == "1"
+    if fast_encode:
         raw = acc.unwrap_model(model)
-        if (
-            grad_accum != 2
-            or raw.drop_visual_token_in_vlm_probs
-            or raw.drop_text_prompt_probs
-        ):
-            raise ValueError(
-                "LIBERO paired encoding requires GA=2 and no condition dropout"
-            )
+        if raw.drop_visual_token_in_vlm_probs or raw.drop_text_prompt_probs:
+            raise ValueError("LIBERO fast encoding requires no condition dropout")
         pipe = raw.pipe
+        pipe.use_offloaded_feature = True
         pipe.vae.model.decoder.to("cpu")
         pipe.vae.model.conv2.to("cpu")
         if hasattr(model, "tput_timer"):
@@ -379,13 +364,13 @@ def main():
         loader = dataloader
         if epoch == start_epoch and skip_batches:
             loader = acc.skip_first_batches(dataloader, num_batches=skip_batches)
-        if batched:
-            loader = encoded_batches(loader, pipe)
         t_data = time.time()
         for data in loader:
             consumed_microbatches += 1
             step_data_time += time.time() - t_data
             with acc.accumulate(model):
+                if fast_encode:
+                    encode_libero(pipe, data)
                 _, loss = model(data)
                 detached = loss.detach()
                 finite = torch.isfinite(detached).all()

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Mapping
 import functools
 import os
@@ -33,9 +32,8 @@ def accelerator_zero1_buckets_wrapper(original: Any, options: Mapping[str, Any])
                     stage = ds_plugin.zero_stage = zero_cfg["stage"] = int(override)
                 if stage not in (1, 2):
                     return result
-                if stage == 1 and options.get("ring_size"):
-                    ds_cfg["communication_data_type"] = "bf16"
                 if stage == 2:
+                    ds_cfg["communication_data_type"] = "bf16"
                     # Partitioned gradients are reduced on every backward.
                     # Accelerate must not enter DeepSpeedEngine.no_sync().
                     self.gradient_state.plugin_kwargs["sync_each_batch"] = True
@@ -119,7 +117,7 @@ def allreduce_and_copy_wrapper(original, options):
 
 def _use_partition_reduce(optimizer):
     return (
-        not optimizer.partition_gradients
+        optimizer.partition_gradients
         and optimizer.overlap_comm
         and not optimizer.contiguous_gradients
         and not optimizer.cpu_offload
@@ -162,13 +160,13 @@ def _reduce_bucket(optimizer, bucket, dtype, buffers):
         for _, grad in items:
             flat[offset : offset + grad.numel()].copy_(grad.reshape(-1))
             offset += grad.numel()
+        if optimizer.gradient_average:
+            flat.div_(world)
         if dst == world:
             dist.all_reduce(flat, group=group)
         else:
             dist.reduce(flat, dst=dist.get_global_rank(group, dst), group=group)
         if rank == dst or dst == world:
-            if optimizer.gradient_average:
-                flat.div_(world)
             offset = 0
             for owners, grad in items:
                 if rank in owners:
@@ -179,67 +177,82 @@ def _reduce_bucket(optimizer, bucket, dtype, buffers):
 
 
 def _release_bucket(optimizer):
-    event, params, buffers = optimizer._kairos_pending.popleft()
-    event.synchronize()
-    for param in params:
-        optimizer.clear_grad_attribute(param)
-    return buffers
+    pending = getattr(optimizer, "_kairos_pending", None)
+    if pending is not None:
+        event, params = pending
+        event.synchronize()
+        for param in params:
+            optimizer.clear_grad_attribute(param)
+        optimizer._kairos_pending = None
 
 
 def reduce_ipg_grads_wrapper(original, options):
     import torch
     from deepspeed.runtime.zero.stage_1_and_2 import sort_dtypes
 
-    ring_size = int(options.get("ring_size", 0))
-
     @functools.wraps(original)
     def wrapped(self, comm_dtype=None):
-        if (
-            not ring_size
-            or not _use_partition_reduce(self)
-            or not self.is_gradient_accumulation_boundary()
-        ):
+        if not _use_partition_reduce(self):
             return original(self, comm_dtype=comm_dtype)
+        _release_bucket(self)
         dtypes = (
             sort_dtypes(self.ipg_buckets.keys()) if comm_dtype is None else [comm_dtype]
         )
-        if not any(self.ipg_buckets[dt].params for dt in dtypes):
+        buckets = [
+            (dt, self.ipg_buckets[dt]) for dt in dtypes if self.ipg_buckets[dt].params
+        ]
+        if not buckets:
             return
-        if not hasattr(self, "_kairos_pending"):
-            self._kairos_pending = deque()
-            self._kairos_buffers = []
-        if len(self._kairos_pending) >= ring_size:
-            buffers = _release_bucket(self)
-        else:
-            buffers = self._kairos_buffers.pop() if self._kairos_buffers else {}
+        if not hasattr(self, "_kairos_buffers"):
+            self._kairos_buffers = {}
         stream = self.reduction_stream
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             release = []
-            for dtype in dtypes:
-                bucket = self.ipg_buckets[dtype]
-                if bucket.params:
-                    release.extend(_reduce_bucket(self, bucket, dtype, buffers))
+            for dtype, bucket in buckets:
+                release.extend(
+                    _reduce_bucket(self, bucket, dtype, self._kairos_buffers)
+                )
             event = torch.cuda.Event()
             event.record(stream)
-        self._kairos_pending.append((event, release, buffers))
+        self._kairos_pending = (event, release)
 
     return wrapped
 
 
 def partition_epilogue_wrapper(original, options):
+    import torch
+
     @functools.wraps(original)
     def wrapped(self):
-        # Drain before DeepSpeed clears gradient storage, including the last
-        # partial bucket which is normally reduced by the epilogue itself.
-        if (
-            options.get("ring_size")
-            and _use_partition_reduce(self)
-            and self.is_gradient_accumulation_boundary()
-        ):
-            self.reduce_ipg_grads()
-            while getattr(self, "_kairos_pending", None):
-                self._kairos_buffers.append(_release_bucket(self))
-        return original(self)
+        if not _use_partition_reduce(self):
+            return original(self)
+        self.reduce_ipg_grads()
+        _release_bucket(self)
+        self.params_already_reduced[:] = [False] * len(self.params_already_reduced)
+        self._clear_previous_reduced_grads()
+        for i, params in enumerate(self.params_in_partition):
+            grads = self.get_all_grad_tensors(
+                params, dtype=self.gradient_accumulation_dtype
+            )
+            previous = self.all_grad_tensors.get(i)
+            if previous is None:
+                self.all_grad_tensors[i] = grads
+            elif previous:
+                torch._foreach_add_(previous, grads)
+            if self.is_gradient_accumulation_boundary():
+                self.averaged_gradients[i] = self.get_flat_partition(
+                    params,
+                    self.first_offset[i],
+                    self.partition_size[i],
+                    dtype=self.gradient_accumulation_dtype,
+                    device=torch.cuda.current_device(),
+                    param_group_idx=i,
+                    return_tensor_list=True,
+                )
+                self.all_grad_tensors[i] = None
+        self._release_ipg_buffers()
+        self._clear_param_grad_only()
+        self._epilogue_ran_this_backward = True
 
     return wrapped
