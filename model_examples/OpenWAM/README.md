@@ -2,7 +2,7 @@
 
 ## 1. 配置环境
 
-按[安装指南](../../docs/zh/get_started/installation.md)创建容器并安装 TurboPhysAI。单机运行时，在 `docker run` 中加入 `--add-host "$(hostname):127.0.0.1"`。
+使用 `hcu-aitraining:torch2.13.0-dtk26.10-py3.12` 镜像，按[安装指南](../../docs/zh/get_started/installation.md)创建容器并安装 TurboPhysAI。单机运行时，在 `docker run` 中加入 `--add-host "$(hostname):127.0.0.1"`。
 
 ## 2. 安装 OpenWAM
 
@@ -27,10 +27,10 @@ python -m pip install --no-build-isolation -e . --no-deps
 
 ## 4. 训练
 
-在 `/workspace/OpenWAM` 下执行在线训练。
+在 `/workspace/OpenWAM` 下启动单机八卡在线训练。示例运行 300 步，不保存检查点。
 
 ```bash
-OPENWAM_SYNC_TIMING=1 HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+HIP_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 turbo-physai run --model openwam --log-report \
   torchrun --nproc_per_node=8 scripts/train.py \
     training.speed_preset=null \
@@ -45,12 +45,4 @@ turbo-physai run --model openwam --log-report \
     project.wandb.project=null project.seed=42
 ```
 
-## 5. 验证
-
-确认训练完成 300 步、退出码为 0，且 `--log-report` 显示 11 个优化组均为 `applied`。核对训练损失时，按步对齐同一配置下的 `loss`、`video` 和 `action`，检查非有限值、平均绝对误差和最大绝对误差。
-
-在 8 张 HCU BW 上，使用 PyTorch `2.13.0+dtk2610.2612171705.g967fe3`、DTK 26.10 和 Python 3.12，以上述配置运行 RoboTwin 2.0 `clean_50` 全部 50 个任务，全局批量为 128。启用编译，关闭 profiler，设置 `OPENWAM_SYNC_TIMING=1` 在每步结束时同步设备。排除前 30 步编译与预热和最后一步收尾，统计主进程第 31–299 步的 `elapsed_s`。
-
-| 步数 | 中位步时 | 平均步时 | 吞吐量（全局批量 / 平均步时） |
-| ---: | ---: | ---: | ---: |
-| 269 | 1.958 s | 1.971 s | 64.93 样本/s |
+通过 `--log-report` 确认优化组的状态为 `applied`。
