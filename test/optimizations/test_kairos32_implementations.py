@@ -28,7 +28,9 @@ from turbo_physai.optimizations.models.kairos32 import (
 def test_apex_backward_signature(monkeypatch, supported):
     ext = Mock()
     proxy = apex_compat._FusedLayerNormCudaProxy(ext)
-    monkeypatch.setattr(apex_compat, "_supports_memory_efficient_bwd", lambda: supported)
+    monkeypatch.setattr(
+        apex_compat, "_supports_memory_efficient_bwd", lambda: supported
+    )
     args = ("dy", "inv", "x", [4], "w", 1e-6)
     assert proxy.forward_affine is ext.forward_affine
     proxy.rms_backward_affine(*args, False)
@@ -40,14 +42,20 @@ def test_apex_backward_signature(monkeypatch, supported):
 
 
 def test_fla_aliases_and_nested_autotune():
-    aliases = {s.target.split(".")[-1]: s.aliases for s in catalog.FLA_TRITON_AUTOTUNE_COMPAT.specs}
+    aliases = {
+        s.target.split(".")[-1]: s.aliases
+        for s in catalog.FLA_TRITON_AUTOTUNE_COMPAT.specs
+    }
     prefix = "kairos.pipelines.diffsynth._impl.fla_local"
     for op in ("gated_delta_rule", "delta_rule", "comba", "kda"):
         name = "chunk_gated_delta_rule_fwd_h"
         assert f"{prefix}.ops.{op}.chunk.{name}" in aliases[name]
     for name in ("prepare_position_ids", "logsumexp_fwd"):
         assert f"{prefix}.ops.utils.{name}" in aliases[name]
-    assert f"{prefix}.modules.fused_linear_cross_entropy.logsumexp_fwd" in aliases["logsumexp_fwd"]
+    assert (
+        f"{prefix}.modules.fused_linear_cross_entropy.logsumexp_fwd"
+        in aliases["logsumexp_fwd"]
+    )
 
     tuner = NS(
         configs=[
@@ -71,11 +79,15 @@ def test_cleanup_window():
     from contextlib import nullcontext
 
     assert sync_and_cache.noop_cacher_hook(None, None, None) is None
-    loss = sync_and_cache.training_loss_skip_barrier_wrapper(lambda pipe: pipe.call_count % 1, {})
+    loss = sync_and_cache.training_loss_skip_barrier_wrapper(
+        lambda pipe: pipe.call_count % 1, {}
+    )
     assert loss(NS()) != 0
     empty = Mock()
     cleanup = sync_and_cache.cuda_empty_cache_wrapper(empty, {})
-    accumulate = sync_and_cache.accelerator_accumulate_wrapper(lambda self, m: nullcontext(), {})
+    accumulate = sync_and_cache.accelerator_accumulate_wrapper(
+        lambda self, m: nullcontext(), {}
+    )
     forward = sync_and_cache.wan_training_forward_wrapper(lambda self: None, {})
     backward = sync_and_cache.accelerator_backward_wrapper(lambda self: None, {})
     train_mod = NS(training=True)
@@ -135,7 +147,9 @@ def test_qwen_batch_and_prompt_cache(monkeypatch, bucket):
     monkeypatch.setenv("KAIROS_VLM_SKIP_LM_HEAD", "1")
     hidden = torch.arange(32).reshape(2, 4, 4).float()
     backbone = Mock(return_value=NS(last_hidden_state=hidden)) if bucket else None
-    encoder = Mock(model=backbone, dtype=torch.float32, return_value=NS(hidden_states=[hidden]))
+    encoder = Mock(
+        model=backbone, dtype=torch.float32, return_value=NS(hidden_states=[hidden])
+    )
     processor = Mock(
         return_value=dict(
             input_ids=torch.ones(2, 4, dtype=torch.long),
@@ -210,7 +224,9 @@ def test_qwen_prompt_cache_distinguishes_shape_dtype_and_mode(monkeypatch):
     assert processor.call_count == 5
 
     # Repeating the exact same image hits the cache.
-    qwen_encoder.get_qwen_prompt_embeds_batched(qwen, ["same"], [mode_rgb], device="cpu")
+    qwen_encoder.get_qwen_prompt_embeds_batched(
+        qwen, ["same"], [mode_rgb], device="cpu"
+    )
     assert processor.call_count == 5
 
 
@@ -275,7 +291,9 @@ def test_scheduler_cache_and_weights():
         sched, torch.tensor([2.0, 4.0]), torch.tensor([10.0, 20.0]), t
     )
     torch.testing.assert_close(noisy, torch.tensor([6.0, 12.0]))
-    sched.training_weight = lambda step: scheduler_cache.scheduler_training_weight(sched, step)
+    sched.training_weight = lambda step: scheduler_cache.scheduler_training_weight(
+        sched, step
+    )
     torch.testing.assert_close(sched.training_weight(t), torch.tensor(1.5))
     assert "cpu" in sched._device_cache
     scheduler_cache.scheduler_set_timesteps_wrapper(lambda self: None, {})(sched)
@@ -330,7 +348,9 @@ def test_zero_overlap_dispatch(monkeypatch):
     opt = Mock(overlap_comm=True, partition_gradients=False, contiguous_gradients=False)
     opt.unflatten.return_value = ["reduced"]
     fn = zero1_fast_ops.allreduce_and_copy_wrapper(original, {})
-    with patch("torch.cuda.current_stream", return_value="compute"), patch("torch.cuda.stream"):
+    with patch("torch.cuda.current_stream", return_value="compute"), patch(
+        "torch.cuda.stream"
+    ):
         fn(opt, [tensor], torch.bfloat16)
         opt.reduction_stream.wait_stream.assert_called_once_with("compute")
         tensor.record_stream.assert_called_once_with(opt.reduction_stream)
@@ -352,7 +372,11 @@ def test_compile_and_checkpoint_dispatch(monkeypatch, layers):
 
     def layer(**kw):
         ckpt = kw["layer_idx"] < int(layers or 2)
-        assert kw["use_gradient_checkpointing"] == kw["use_gradient_checkpointing_offload"] == ckpt
+        assert (
+            kw["use_gradient_checkpointing"]
+            == kw["use_gradient_checkpointing_offload"]
+            == ckpt
+        )
         assert ("gradient_checkpointing_level" in kw) == ckpt
         assert not kw["freqs_d"]["video"].is_complex()
         assert kw["t_mod_d"]["video"].shape[0] == 2
@@ -364,7 +388,9 @@ def test_compile_and_checkpoint_dispatch(monkeypatch, layers):
 
     monkeypatch.setitem(mot.__globals__, "forward_one_layer", layer)
     monkeypatch.setitem(mot.__globals__, "_forward_one_layer", layer)
-    forward = selective_grad_ckpt.mot_dit_blocks_forward_wrapper(mot, {"grad_ckpt_layers": 2})
+    forward = selective_grad_ckpt.mot_dit_blocks_forward_wrapper(
+        mot, {"grad_ckpt_layers": 2}
+    )
     with patch("torch.compile", side_effect=lambda f, **kw: f) as compile_fn:
         for _ in range(2):
             forward(
@@ -383,7 +409,9 @@ def test_compile_and_checkpoint_dispatch(monkeypatch, layers):
 
 
 def test_disable_torch_compile_switch_and_dependency(monkeypatch):
-    assert catalog.SELECTIVE_GRAD_CKPT.definition.depends_on == ("kairos32.dit.real_rope",)
+    assert catalog.SELECTIVE_GRAD_CKPT.definition.depends_on == (
+        "kairos32.dit.real_rope",
+    )
 
     def orig_mot():
         return "orig"
@@ -394,3 +422,29 @@ def test_disable_torch_compile_switch_and_dependency(monkeypatch):
     monkeypatch.setenv("TURBO_PHYSAI_DISABLE_TORCH_COMPILE", "1")
     assert selective_grad_ckpt.mot_dit_blocks_forward_wrapper(orig_mot, {}) is orig_mot
     assert dit_ops.flex_dispatch_wrapper(orig_flex, {}) is orig_flex
+
+
+def test_partition_reduce_averages_owned_and_shared_gradients(monkeypatch):
+    dist = torch.distributed
+    monkeypatch.setattr(dist, "get_rank", lambda group: 0)
+    monkeypatch.setattr(dist, "get_world_size", lambda group: 2)
+    monkeypatch.setattr(dist, "get_global_rank", lambda group, rank: rank)
+    monkeypatch.setattr(dist, "reduce", lambda x, dst, group: x.add_(4))
+    monkeypatch.setattr(dist, "all_reduce", lambda x, group: x.add_(6))
+    grads = [torch.full((2,), i, dtype=torch.float32) for i in (2, 3, 4)]
+    bucket = NS(params=[(0, i, i) for i in range(3)], grads=grads, clear=Mock())
+    opt = NS(
+        dp_process_group=None,
+        param_to_partition_ids=[[[0], [1], [0, 1]]],
+        bit16_groups=[["owned", "remote", "shared"]],
+        params_already_reduced=[False] * 3,
+        is_param_in_current_partition=[True, False, True],
+        reduce_bucket_size=16,
+        gradient_average=True,
+    )
+    release = zero1_fast_ops._reduce_bucket(opt, bucket, torch.bfloat16, {})
+    assert release == ["remote"]
+    assert all(opt.params_already_reduced)
+    bucket.clear.assert_called_once()
+    for actual, expected in zip(grads, [3, 3, 5]):
+        torch.testing.assert_close(actual, torch.full_like(actual, expected))

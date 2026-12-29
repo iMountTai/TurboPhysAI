@@ -65,7 +65,32 @@ def get_qwen_prompt_embeds_batched(
 
     device = device or torch.device("cuda")
     dtype = dtype or self.text_encoder.dtype
-    if self._cached_device_dtype != (device, dtype):
+    if (
+        isinstance(images, torch.Tensor)
+        and images.ndim == 4
+        and images.dtype == torch.uint8
+    ):
+        from .vlm import (
+            fast_qwen_tensor_encode,
+            patch_visual_patch_embed_linear,
+            setup_vlm_double_buf_shard,
+        )
+
+        groups = int(os.getenv("KAIROS_VLM_SHARD_GROUPS", "0"))
+        patch_visual_patch_embed_linear(self.text_encoder)
+        if groups:
+            setup_vlm_double_buf_shard(self, device, dtype, groups)
+        if not getattr(self, "_fast_sharded", False):
+            self.text_encoder.to(device=device, dtype=dtype)
+        prompts = [prompt] if isinstance(prompt, str) else prompt
+        result = fast_qwen_tensor_encode(self, prompts, images, device, dtype)
+        if result is not None:
+            return result
+        images = list(images.unbind())
+    if not getattr(self, "_fast_sharded", False) and self._cached_device_dtype != (
+        device,
+        dtype,
+    ):
         self.text_encoder.to(device=device, dtype=dtype)
         self._cached_device_dtype = (device, dtype)
 
@@ -224,7 +249,11 @@ def get_qwen_prompt_embeds_batched(
     }
 
     backbone = getattr(self.text_encoder, "model", None)
-    if backbone is not None and os.getenv("KAIROS_VLM_SKIP_LM_HEAD", "1") == "1":
+    if getattr(self, "_fast_sharded", False):
+        from .vlm import forward_hidden_states
+
+        hidden_states = forward_hidden_states(self, model_inputs)
+    elif backbone is not None and os.getenv("KAIROS_VLM_SKIP_LM_HEAD", "1") == "1":
         hidden_states = backbone(
             **model_inputs, use_cache=False, output_hidden_states=False
         ).last_hidden_state

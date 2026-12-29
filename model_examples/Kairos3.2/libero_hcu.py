@@ -19,6 +19,10 @@ data_loader["train"]["batch_size"] = micro_batch
 trainer_cfg.update(
     overide_train_micro_batch_size_per_gpu=micro_batch,
     gradient_accumulation_steps=grad_accum,
+    save_steps=int(os.environ.get("KAIROS_SAVE_STEPS", trainer_cfg["save_steps"])),
+    save_steps_opt=int(
+        os.environ.get("KAIROS_SAVE_STEPS_OPT", trainer_cfg["save_steps_opt"])
+    ),
     max_steps=int(os.environ.get("KAIROS_MAX_STEPS", "15000")),
 )
 del _base_config

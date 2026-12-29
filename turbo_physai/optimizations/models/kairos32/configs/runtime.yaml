@@ -20,4 +20,7 @@ environment:
     KAIROS_VAE_CHANNELS_LAST_3D: "1"
     PYTORCH_MIOPEN_SUGGEST_NHWC: "1"
     TORCH_NCCL_HIGH_PRIORITY: "1"
+    KAIROS_VLM_SHARD_GROUPS: "16"
+    KAIROS_DIT_COMPILE_MODE: "max-autotune-no-cudagraphs"
+    FLA_USE_FAST_OPS: "1"
   unset: []

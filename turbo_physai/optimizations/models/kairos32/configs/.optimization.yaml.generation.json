@@ -4,14 +4,14 @@
   "model_commit": "76533f053ffa0d284df6c231f618b607c5f3b3ab",
   "config": {
     "path": "optimization.yaml",
-    "sha256": "6d392558fac1b8b54f12f69d117ab767da1644bb00d34e6ac92915bd3b1f6865"
+    "sha256": "27788f57d4967aec2426e8eb1f8574d63896ad28715adbcf9b2d44e32aea43c3"
   },
   "inputs": [
     {
       "role": "recipe",
       "base": "package",
       "path": "optimizations/models/kairos32/configs/recipe.yaml",
-      "sha256": "dc8d1386515da384bb2e5a8a0a567c6c8ee540e029a945fb6d8881e6749f4e5c"
+      "sha256": "ad5d77c96ac59c08e46d0278bfdfdd3cc5fefd758ff04f8c370d1a1d21cdf985"
     },
     {
       "role": "inherited_config",
@@ -41,7 +41,7 @@
       "role": "catalog",
       "base": "package",
       "path": "optimizations/models/kairos32/catalog.py",
-      "sha256": "9cc35cddec07c0dd5e1d4cf98216c8ecd0947f6f4f28cb7990f018fe5e35d654"
+      "sha256": "e7ad61c8ab1d838889b8f661a23db1a650d77d4c4ab8b018f2d8034dd41b1ff1"
     }
   ]
 }

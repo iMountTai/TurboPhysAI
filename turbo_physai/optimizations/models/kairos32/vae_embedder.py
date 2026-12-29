@@ -210,6 +210,19 @@ def vae_encoder_layout_wrapper(original, options):
                         layer.weight.data = layer.weight.detach().contiguous(
                             memory_format=fmt
                         )
+            if x.is_cuda and x.shape[2] <= 21 and x.shape[2] % 4 == 1:
+                from kairos.pipelines.diffsynth._impl.models.wan_video_vae import patchify
+
+                self.clear_cache()
+                x = patchify(x, patch_size=2)
+                out = self.encoder(x, feat_cache=None)
+                mu, _ = self.conv1(out).chunk(2, dim=1)
+                mean, inv_std = scale
+                if isinstance(mean, torch.Tensor):
+                    mean = mean.to(mu).view(1, -1, 1, 1, 1)
+                    inv_std = inv_std.to(mu).view(1, -1, 1, 1, 1)
+                self.clear_cache()
+                return ((mu - mean) * inv_std).contiguous()
         return original(self, x, scale)
 
     return wrapped

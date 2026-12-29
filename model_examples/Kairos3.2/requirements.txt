@@ -1,7 +1,12 @@
+addict==2.4.0
 ftfy==6.3.1
+huggingface-hub==1.33.0
 imageio==2.37.0
 kernels==0.11.7
-megatron-core==0.12.1
+megatron-core==0.10.0
 mmengine==0.10.7
 peft==0.18.0
+termcolor==3.4.0
+tokenizers==0.22.2
 transformers==5.2.0
+yapf==0.43.0

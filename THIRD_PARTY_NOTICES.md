@@ -211,7 +211,8 @@ The Group catalog, compatibility checks, and guarded Flex template adapter are T
 | `turbo_physai/optimizations/models/kairos32/qwen_encoder.py` | `kairos/pipelines/diffsynth/_impl/models/wan_video_text_encoder_qwen3_5.py` (`Qwen3_5_TextEncoder._get_qwen_prompt_embeds`) | Modified |
 | `turbo_physai/optimizations/models/kairos32/scheduler_cache.py` | `kairos/pipelines/diffsynth/_impl/schedulers/flow_match.py` (`FlowMatchScheduler.add_noise`, `FlowMatchScheduler.training_weight`) | Modified |
 | `turbo_physai/optimizations/models/kairos32/selective_grad_ckpt.py` | `kairos/pipelines/diffsynth/_impl/models/multi_dit_wrapper.py` (`mot_dit_blocks_forward`) | Modified |
-| `turbo_physai/optimizations/models/kairos32/vae_embedder.py` | `kairos/pipelines/diffsynth/_impl/pipelines/aceworld_video_3_1_pre_wam.py` (`WanVideoUnit_ImageEmbedderFused.process`) | Modified |
+| `turbo_physai/optimizations/models/kairos32/vae_blocks.py` | `kairos/pipelines/diffsynth/_impl/models/wan_video_vae.py` (causal convolution, residual, attention and downsampling blocks) | Modified |
+| `turbo_physai/optimizations/models/kairos32/vae_embedder.py` | `kairos/pipelines/diffsynth/_impl/pipelines/aceworld_video_3_1_pre_wam.py` (`WanVideoUnit_ImageEmbedderFused.process`); `kairos/pipelines/diffsynth/_impl/models/wan_video_vae.py` (`VideoVAE38_.encode`) | Modified |
 
 The Group catalog, compatibility wrappers (`apex_compat.py`, `fla_autotune.py`), synchronization/GC guard wrappers (`sync_and_cache.py`), ZeRO bucket wrapper (`zero1_fast_ops.py`), and HCU example config (`libero_hcu.py`) are TurboPhysAI integration code.
 

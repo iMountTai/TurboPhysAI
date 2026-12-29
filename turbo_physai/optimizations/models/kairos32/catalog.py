@@ -119,6 +119,17 @@ QWEN_BATCH_ENCODE = group(
 
 VAE_BATCH_AND_REUSE = group(
     "kairos32.encoders.vae_batch_and_reuse",
+    *(
+        wrap(f"{VAE}.{cls}.forward", f"{__package__}.vae_blocks.{name}_wrapper")
+        for cls, name in (
+            ("CausalConv3d", "causal_conv"),
+            ("RMS_norm", "rms_norm"),
+            ("Resample", "resample"),
+            ("ResidualBlock", "residual"),
+            ("AttentionBlock", "attention"),
+            ("AvgDown3D", "average_down"),
+        )
+    ),
     wrap(f"{VAE}.patchify", f"{__package__}.vae_embedder.vae_patchify_wrapper"),
     wrap(f"{VAE}.VideoVAE38_.encode", f"{__package__}.vae_embedder.vae_encoder_layout_wrapper"),
     wrap(f"{VAE}.WanVideoVAE.encode", f"{__package__}.vae_embedder.wan_vae_encode_wrapper"),
@@ -162,6 +173,16 @@ DIT_REAL_ROPE = group(
 
 ZERO1_FAST_OPS = group(
     "kairos32.zero1.fast_ops",
+    wrap(
+        f"{ZERO}.DeepSpeedZeroOptimizer.reduce_ipg_grads",
+        f"{__package__}.zero1_fast_ops.reduce_ipg_grads_wrapper",
+        collect_target_hash=False,
+    ),
+    wrap(
+        f"{ZERO}.DeepSpeedZeroOptimizer.independent_gradient_partition_epilogue",
+        f"{__package__}.zero1_fast_ops.partition_epilogue_wrapper",
+        collect_target_hash=False,
+    ),
     wrap(
         f"{ZERO}.DeepSpeedZeroOptimizer.allreduce_and_copy",
         f"{__package__}.zero1_fast_ops.allreduce_and_copy_wrapper",

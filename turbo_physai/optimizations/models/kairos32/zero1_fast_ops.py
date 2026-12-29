@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping
 import functools
 import os
@@ -32,6 +33,8 @@ def accelerator_zero1_buckets_wrapper(original: Any, options: Mapping[str, Any])
                     stage = ds_plugin.zero_stage = zero_cfg["stage"] = int(override)
                 if stage not in (1, 2):
                     return result
+                if stage == 1 and options.get("ring_size"):
+                    ds_cfg["communication_data_type"] = "bf16"
                 if stage == 2:
                     # Partitioned gradients are reduced on every backward.
                     # Accelerate must not enter DeepSpeedEngine.no_sync().
@@ -110,5 +113,133 @@ def allreduce_and_copy_wrapper(original, options):
             )
             for buf, synced in zip(small_bucket, self.unflatten(reduced, small_bucket)):
                 buf.copy_(synced)
+
+    return wrapped
+
+
+def _use_partition_reduce(optimizer):
+    return (
+        not optimizer.partition_gradients
+        and optimizer.overlap_comm
+        and not optimizer.contiguous_gradients
+        and not optimizer.cpu_offload
+        and optimizer.reduction_stream is not None
+        and optimizer.sequence_parallel_size == 1
+        and not optimizer.has_moe_layers
+    )
+
+
+def _reduce_bucket(optimizer, bucket, dtype, buffers):
+    """Reduce whole parameters to their owner and all-reduce shared ones."""
+    import torch
+    import torch.distributed as dist
+
+    group = optimizer.dp_process_group
+    rank = dist.get_rank(group)
+    world = dist.get_world_size(group)
+    by_owner = {}
+    release = []
+    for (group_idx, index, pid), grad in zip(bucket.params, bucket.grads):
+        owners = optimizer.param_to_partition_ids[group_idx][pid]
+        dst = owners[0] if len(owners) == 1 else world
+        by_owner.setdefault(dst, []).append((owners, grad))
+        optimizer.params_already_reduced[pid] = True
+        if not optimizer.is_param_in_current_partition[pid]:
+            release.append(optimizer.bit16_groups[group_idx][index])
+
+    # All collectives on this stream use the same scratch space in order.
+    for dst in sorted(by_owner):
+        items = by_owner[dst]
+        size = sum(g.numel() for _, g in items)
+        grad = items[0][1]
+        key = (dtype, grad.device)
+        if key not in buffers or buffers[key].numel() < size:
+            buffers[key] = torch.empty(
+                max(size, optimizer.reduce_bucket_size), dtype=dtype, device=grad.device
+            )
+        flat = buffers[key][:size]
+        offset = 0
+        for _, grad in items:
+            flat[offset : offset + grad.numel()].copy_(grad.reshape(-1))
+            offset += grad.numel()
+        if dst == world:
+            dist.all_reduce(flat, group=group)
+        else:
+            dist.reduce(flat, dst=dist.get_global_rank(group, dst), group=group)
+        if rank == dst or dst == world:
+            if optimizer.gradient_average:
+                flat.div_(world)
+            offset = 0
+            for owners, grad in items:
+                if rank in owners:
+                    grad.copy_(flat[offset : offset + grad.numel()].view_as(grad))
+                offset += grad.numel()
+    bucket.clear()
+    return release
+
+
+def _release_bucket(optimizer):
+    event, params, buffers = optimizer._kairos_pending.popleft()
+    event.synchronize()
+    for param in params:
+        optimizer.clear_grad_attribute(param)
+    return buffers
+
+
+def reduce_ipg_grads_wrapper(original, options):
+    import torch
+    from deepspeed.runtime.zero.stage_1_and_2 import sort_dtypes
+
+    ring_size = int(options.get("ring_size", 0))
+
+    @functools.wraps(original)
+    def wrapped(self, comm_dtype=None):
+        if (
+            not ring_size
+            or not _use_partition_reduce(self)
+            or not self.is_gradient_accumulation_boundary()
+        ):
+            return original(self, comm_dtype=comm_dtype)
+        dtypes = (
+            sort_dtypes(self.ipg_buckets.keys()) if comm_dtype is None else [comm_dtype]
+        )
+        if not any(self.ipg_buckets[dt].params for dt in dtypes):
+            return
+        if not hasattr(self, "_kairos_pending"):
+            self._kairos_pending = deque()
+            self._kairos_buffers = []
+        if len(self._kairos_pending) >= ring_size:
+            buffers = _release_bucket(self)
+        else:
+            buffers = self._kairos_buffers.pop() if self._kairos_buffers else {}
+        stream = self.reduction_stream
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            release = []
+            for dtype in dtypes:
+                bucket = self.ipg_buckets[dtype]
+                if bucket.params:
+                    release.extend(_reduce_bucket(self, bucket, dtype, buffers))
+            event = torch.cuda.Event()
+            event.record(stream)
+        self._kairos_pending.append((event, release, buffers))
+
+    return wrapped
+
+
+def partition_epilogue_wrapper(original, options):
+    @functools.wraps(original)
+    def wrapped(self):
+        # Drain before DeepSpeed clears gradient storage, including the last
+        # partial bucket which is normally reduced by the epilogue itself.
+        if (
+            options.get("ring_size")
+            and _use_partition_reduce(self)
+            and self.is_gradient_accumulation_boundary()
+        ):
+            self.reduce_ipg_grads()
+            while getattr(self, "_kairos_pending", None):
+                self._kairos_buffers.append(_release_bucket(self))
+        return original(self)
 
     return wrapped

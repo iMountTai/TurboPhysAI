@@ -20,7 +20,10 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 from datetime import datetime
+from itertools import islice
 import json
+
+import numpy as np
 import os
 import time
 
@@ -72,7 +75,9 @@ def _resolve_zero_stage() -> int:
     return 1
 
 
-def _load_consumed_microbatches(work_dir: str, resume_step: int, grad_accum: int) -> int:
+def _load_consumed_microbatches(
+    work_dir: str, resume_step: int, grad_accum: int
+) -> int:
     meta_path = os.path.join(work_dir, f"step-{resume_step}", RESUME_META_FILE)
     if os.path.isfile(meta_path):
         with open(meta_path, encoding="utf-8") as fh:
@@ -98,6 +103,59 @@ def _save_consumed_microbatches(work_dir: str, step: int, consumed: int) -> None
     os.replace(tmp_path, meta_path)
 
 
+def collate_libero(samples):
+    data = collate_samples(samples)
+    videos = data.pop("video")
+    data["video_u8"] = torch.from_numpy(
+        np.stack([np.stack([np.asarray(frame) for frame in video]) for video in videos])
+    )
+    return data
+
+
+@torch.no_grad()
+def encode_pair(pipe, batches):
+    """Encode LIBERO frames once and split features before sampling diffusion noise."""
+    frames = torch.cat([data.pop("video_u8") for data in batches]).to(
+        pipe.device, non_blocking=True
+    )
+    _, length, height, width, _ = frames.shape
+    prompts = [prompt for data in batches for prompt in data["prompt"]]
+    video = frames.to(pipe.torch_dtype).mul_(2.0 / 255).sub_(1).permute(0, 4, 1, 2, 3)
+    latents = pipe.vae.encode(video, device=pipe.device, batch_encode=True).to(
+        pipe.torch_dtype
+    )
+    context, mask = pipe.prompter.encode_prompt(
+        prompts, images=frames[:, 0], positive=True, device=pipe.device
+    )
+    start = 0
+    for data in batches:
+        end = start + len(data["prompt"])
+        z = latents[start:end]
+        data.update(
+            use_offloaded_feature=True,
+            width=width,
+            height=height,
+            num_frames=length,
+            feature_input_latents=z,
+            feature_first_frame_latents=z[:, :, :1],
+            feature_context=context[start:end],
+            feature_context_mask=None if mask is None else mask[start:end],
+        )
+        start = end
+
+
+def encoded_batches(loader, pipe):
+    iterator = iter(loader)
+    pipe.use_offloaded_feature = True
+    try:
+        while batches := list(islice(iterator, 2)):
+            with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+                encode_pair(pipe, batches)
+            yield from batches
+    finally:
+        pipe.use_offloaded_feature = False
+
+
 def build_loader(cfg, acc, rank, world_size):
     dataset = build_dataset(cfg.data.train)
     acc.print(f"dataset: {type(dataset).__name__}, {len(dataset)} windows")
@@ -120,8 +178,42 @@ def build_loader(cfg, acc, rank, world_size):
         dataset=dataset, num_replicas=world_size, rank=rank, **sampler_cfg
     )
     return sampler, DataLoader(
-        dataset, sampler=sampler, collate_fn=collate_samples, **dl_cfg
+        dataset,
+        sampler=sampler,
+        collate_fn=collate_libero
+        if os.getenv("KAIROS_BATCHED_ENCODER_GA2") == "1"
+        else collate_samples,
+        **dl_cfg,
     )
+
+
+class OffloadedEMA(GpuShardedEMA):
+    """Keep the FP32 shard on pinned CPU memory between updates."""
+
+    def setup(self, path=None):
+        info = super().setup(path)
+        self.shadow = self.shadow.cpu().pin_memory()
+        self.targets = [
+            self.shadow[x:y] for name, _, _, x, y in self.parts if name in self.params
+        ]
+        return info
+
+    @torch.no_grad()
+    def update(self):
+        # Bound temporary device memory while preserving FP32 multiply and add.
+        chunk = 16_000_000
+        for target, (param, a, b) in zip(self.targets, self.sources):
+            for start in range(0, b - a, chunk):
+                view = target[start : start + chunk]
+                value = param.detach().view(-1)[a + start : a + start + view.numel()]
+                buf = view.to(param.device, non_blocking=True)
+                buf.mul_(self.decay).add_(value.float(), alpha=1 - self.decay)
+                view.copy_(buf, non_blocking=True)
+        self.updates += 1
+
+    def save(self, target, metadata=None):
+        torch.cuda.synchronize()
+        return super().save(target, metadata)
 
 
 def setup_ema(tcfg, acc, model, logger, work_dir, resume_step, ema_check):
@@ -137,9 +229,12 @@ def setup_ema(tcfg, acc, model, logger, work_dir, resume_step, ema_check):
         else None
     )
     if ema_impl == "gpu_sharded":
-        gpu_ema = GpuShardedEMA(
-            acc, model, logger.remove_prefix_in_ckpt, logger.ema_decay
+        ema_class = (
+            OffloadedEMA
+            if os.getenv("KAIROS_EMA_CPU_OFFLOAD") == "1"
+            else GpuShardedEMA
         )
+        gpu_ema = ema_class(acc, model, logger.remove_prefix_in_ckpt, logger.ema_decay)
         info = gpu_ema.setup(path if path and os.path.isfile(path) else None)
         acc.print(
             f"EMA: decay {logger.ema_decay}, every {logger.ema_update_step} steps, FP32 sharded over "
@@ -202,7 +297,9 @@ def main():
     optimizer = torch.optim.AdamW(model.trainable_modules(), **optim_cfg)
     # A scheduler prepared by accelerate advances num_processes times per optimizer step,
     # so the warm-up length (given in optimizer steps) is scaled the same way.
-    warmup = int(dict(tcfg.scheduler).get("warmup_optimizer_steps", 0)) * acc.num_processes
+    warmup = (
+        int(dict(tcfg.scheduler).get("warmup_optimizer_steps", 0)) * acc.num_processes
+    )
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer, lr_lambda=lambda s: warmup_lr_fn(s, warmup)
     )
@@ -256,6 +353,23 @@ def main():
     micro_losses = []
     step_finite = None
     step_data_time = 0.0
+    batched = os.getenv("KAIROS_BATCHED_ENCODER_GA2") == "1"
+    if batched:
+        raw = acc.unwrap_model(model)
+        if (
+            grad_accum != 2
+            or raw.drop_visual_token_in_vlm_probs
+            or raw.drop_text_prompt_probs
+        ):
+            raise ValueError(
+                "LIBERO paired encoding requires GA=2 and no condition dropout"
+            )
+        pipe = raw.pipe
+        pipe.vae.model.decoder.to("cpu")
+        pipe.vae.model.conv2.to("cpu")
+        if hasattr(model, "tput_timer"):
+            model.tput_timer.config.synchronized = False
+    torch.cuda.synchronize()
     t0 = time.time()
     losses = deque(maxlen=1000)
     for epoch in range(start_epoch, 10**9):
@@ -265,6 +379,8 @@ def main():
         loader = dataloader
         if epoch == start_epoch and skip_batches:
             loader = acc.skip_first_batches(dataloader, num_batches=skip_batches)
+        if batched:
+            loader = encoded_batches(loader, pipe)
         t_data = time.time()
         for data in loader:
             consumed_microbatches += 1
@@ -324,12 +440,13 @@ def main():
                 losses.append(loss_mean)
                 lr = scheduler.get_last_lr()[0]
                 scheduler.step()
+                torch.cuda.synchronize()
                 if acc.is_main_process:
                     average = sum(losses) / len(losses)
                     print(
                         f"[{datetime.now():%Y-%m-%d %H:%M:%S}] step {logger.num_steps}/{max_steps} "
                         f"loss {loss_mean:.4f} (avg {average:.4f}) lr {lr:.2e} "
-                        f"step {time.time() - t0:.2f}s data {step_data_time:.2f}s",
+                        f"step {time.time() - t0:.6f}s data {step_data_time:.2f}s",
                         flush=True,
                     )
                     metrics.log_scalars(
